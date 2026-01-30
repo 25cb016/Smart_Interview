@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Interview - Results</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="config.js"></script>
+    <script src="supabase.js"></script>
+</head>
+
+<body>
+
+    <nav style="background: white; border-bottom: 1px solid var(--border-color); padding: 1rem;">
+        <div class="container flex justify-between items-center" style="margin: 0 auto;">
+            <h3>Smart Interview AI</h3>
+            <a href="dashboard.html" class="btn btn-outline" style="font-size: 0.8rem;">Back to Dashboard</a>
+        </div>
+    </nav>
+
+    <div class="container" style="max-width: 800px; margin-top: 2rem; padding-bottom: 4rem;">
+
+        <div class="text-center mb-4">
+            <h1 class="mb-2">Interview Results</h1>
+            <p id="interview-meta" class="text-muted"></p>
+        </div>
+
+        <div id="loading" class="text-center text-muted">Calculating Results...</div>
+
+        <div id="results-content" style="display: none;">
+
+            <!-- Summary Card -->
+            <div class="card text-center" style="background: linear-gradient(to bottom right, #eff6ff, #ffffff);">
+                <div class="mb-4">
+                    <span class="text-muted uppercase text-sm tracking-wide">Overall Score</span>
+                    <div class="mt-2" style="font-size: 4rem; font-weight: 800; color: var(--primary-color);">
+                        <span id="avg-score">0</span><span
+                            style="font-size: 1.5rem; color: var(--text-muted);">/10</span>
+                    </div>
+                </div>
+                <div id="score-message" class="text-lg font-medium"></div>
+            </div>
+
+            <div class="grid" style="display: grid; gap: 1.5rem; grid-template-columns: 1fr 1fr;">
+                <div class="card">
+                    <h3 class="mb-4 text-success">Common Strengths</h3>
+                    <ul id="common-strengths" style="padding-left: 1.5rem; color: var(--text-muted);"></ul>
+                </div>
+                <div class="card">
+                    <h3 class="mb-4" style="color: var(--error);">Areas for Improvement</h3>
+                    <ul id="common-weaknesses" style="padding-left: 1.5rem; color: var(--text-muted);"></ul>
+                </div>
+            </div>
+
+            <h2 class="mb-4 mt-4">Detailed Breakdown</h2>
+            <div id="qna-list">
+                <!-- Populated via JS -->
+            </div>
+
+        </div>
+    </div>
+
+    <script>
+        const { getUser, getInterview, getFullInterviewData } = window.SupabaseService;
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const interviewId = urlParams.get('id');
+
+        async function init() {
+            if (!interviewId) {
+                window.location.href = 'dashboard.html';
+                return;
+            }
+
+            const user = await getUser();
+            if (!user) {
+                window.location.href = 'index.html';
+                return;
+            }
+
+            // Fetch Data
+            const { data: interview, error: iError } = await getInterview(interviewId);
+            if (iError) {
+                console.error(iError);
+                return;
+            }
+            document.getElementById('interview-meta').textContent = `${interview.role} • ${interview.experience_level}`;
+
+            const { data: fullData, error: fError } = await getFullInterviewData(interviewId);
+            if (fError) {
+                alert('Failed to load results');
+                return;
+            }
+
+            const { questions, answers } = fullData;
+            calculateAndRender(questions, answers);
+
+            document.getElementById('loading').style.display = 'none';
+            document.getElementById('results-content').style.display = 'block';
+        }
+
+        function calculateAndRender(questions, answers) {
+            // Map answers to questions
+            let totalScore = 0;
+            let answeredCount = 0;
+            const allStrengths = [];
+            const allWeaknesses = [];
+
+            const qnaHTML = questions.map((q, index) => {
+                const answer = answers.find(a => a.question_id === q.id);
+                if (!answer) return '';
+
+                const score = answer.score || 0;
+                totalScore += score;
+                answeredCount++;
+
+                let feedback = {};
+                try {
+                    feedback = typeof answer.ai_feedback === 'string' ? JSON.parse(answer.ai_feedback) : answer.ai_feedback;
+                } catch (e) {
+                    feedback = { feedback: answer.ai_feedback };
+                }
+
+                if (feedback.strengths) {
+                    Array.isArray(feedback.strengths)
+                        ? allStrengths.push(...feedback.strengths)
+                        : allStrengths.push(feedback.strengths);
+                }
+                if (feedback.weaknesses) {
+                    Array.isArray(feedback.weaknesses)
+                        ? allWeaknesses.push(...feedback.weaknesses)
+                        : allWeaknesses.push(feedback.weaknesses);
+                }
+
+                return `
+                    <div class="card">
+                        <div class="flex justify-between items-start mb-2">
+                            <span class="text-sm text-muted">Question ${index + 1}</span>
+                            <span class="badge" style="background: ${score >= 7 ? '#dcfce7' : score >= 4 ? '#fef9c3' : '#fee2e2'}; color: ${score >= 7 ? '#15803d' : score >= 4 ? '#854d0e' : '#991b1b'}; padding: 0.2rem 0.6rem; border-radius: 99px; font-size: 0.8rem; font-weight: bold;">
+                                Score: ${score}/10
+                            </span>
+                        </div>
+                        <h4 class="mb-4" style="font-weight: 600;">${q.question_text}</h4>
+                        
+                        <div class="mb-4" style="background: #f8fafc; padding: 1rem; border-radius: 0.5rem;">
+                            <p class="text-sm font-bold text-muted mb-1">Your Answer:</p>
+                            <p>${answer.user_answer}</p>
+                        </div>
+
+                        <div>
+                            <p class="text-sm font-bold text-muted mb-1">AI Feedback:</p>
+                            <p class="text-sm">${feedback.feedback || 'No feedback available.'}</p>
+                            
+                            ${feedback.model_answer ? `
+                                <details class="mt-4">
+                                    <summary class="text-sm text-primary cursor-pointer hover:underline">View Model Answer</summary>
+                                    <p class="mt-2 text-sm italic text-muted">${feedback.model_answer}</p>
+                                </details>
+                            ` : ''}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            document.getElementById('qna-list').innerHTML = qnaHTML;
+
+            // Overall Stats
+            const avg = answeredCount > 0 ? (totalScore / answeredCount).toFixed(1) : 0;
+            document.getElementById('avg-score').textContent = avg;
+
+            const uniqueStr = [...new Set(allStrengths)].slice(0, 5);
+            const uniqueWeak = [...new Set(allWeaknesses)].slice(0, 5);
+
+            document.getElementById('common-strengths').innerHTML = uniqueStr.map(s => `<li>${s}</li>`).join('') || '<li>None identified</li>';
+            document.getElementById('common-weaknesses').innerHTML = uniqueWeak.map(w => `<li>${w}</li>`).join('') || '<li>None identified</li>';
+
+            const msgEl = document.getElementById('score-message');
+            if (avg >= 8) msgEl.textContent = "Excellent Job! You're ready.";
+            else if (avg >= 6) msgEl.textContent = "Good work. A bit more practice.";
+            else msgEl.textContent = "Keep practicing. Focus on the weaknesses.";
+        }
+
+        init();
+    </script>
+</body>
+
+</html>

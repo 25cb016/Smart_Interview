@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Interview - Session</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="config.js"></script>
+    <script src="supabase.js"></script>
+    <script src="gemini.js"></script>
+</head>
+
+<body>
+    <nav style="background: white; border-bottom: 1px solid var(--border-color); padding: 1rem;">
+        <div class="container flex justify-between items-center" style="margin: 0 auto;">
+            <h3>Smart Interview AI</h3>
+            <a href="dashboard.html" class="text-sm font-medium" style="color: var(--text-muted);">&larr; Quit to
+                Dashboard</a>
+        </div>
+    </nav>
+
+    <div class="container" style="max-width: 700px; margin-top: 2rem; display: none;" id="main-container">
+
+        <!-- Progress Header -->
+        <div class="flex justify-between items-center mb-4">
+            <div>
+                <span class="text-sm text-muted uppercase tracking-wide">Question <span id="q-current">1</span> of <span
+                        id="q-total">10</span></span>
+                <h2 id="interview-role" class="mt-2 text-xl"></h2>
+            </div>
+            <div id="loading-indicator" style="display: none;" class="text-sm text-primary">Thinking...</div>
+        </div>
+
+        <!-- Question Card -->
+        <div class="card" style="padding: 2.5rem;">
+            <h3 id="question-text" class="mb-4" style="font-size: 1.25rem; font-weight: 500;">Loading question...</h3>
+
+            <form id="answer-form">
+                <div class="form-group">
+                    <textarea id="answer-input" class="form-control" placeholder="Type your answer here..."
+                        style="min-height: 200px; font-size: 1rem;"></textarea>
+                </div>
+
+                <div class="flex justify-between items-center mt-4">
+                    <div id="error-msg" class="text-sm" style="color: var(--error); display: none;"></div>
+                    <button type="submit" id="submit-btn" class="btn" disabled>Submit Answer</button>
+                </div>
+            </form>
+        </div>
+
+        <div id="feedback-display" class="card" style="display: none; border-color: var(--primary-color);">
+            <h3 class="mb-4 text-success">Feedback</h3>
+
+            <div class="mb-4">
+                <strong>Score:</strong> <span id="fb-score" style="font-size: 1.2rem; font-weight: bold;"></span>/10
+            </div>
+
+            <div class="grid" style="display: grid; gap: 1rem;">
+                <div>
+                    <strong>Strengths:</strong>
+                    <p id="fb-strengths" class="text-sm text-muted"></p>
+                </div>
+                <div>
+                    <strong>Weaknesses:</strong>
+                    <p id="fb-weaknesses" class="text-sm text-muted"></p>
+                </div>
+                <div>
+                    <strong>Suggestion:</strong>
+                    <p id="fb-improvement" class="text-sm text-muted"></p>
+                </div>
+            </div>
+
+            <button id="next-q-btn" class="btn mt-4 w-full">Next Question &rarr;</button>
+        </div>
+
+    </div>
+
+    <div id="global-loading" class="text-center mt-4 text-muted">Initialize Interview...</div>
+
+    <script>
+        const { getUser, getInterview, getQuestions, saveAnswer, updateInterviewStatus } = window.SupabaseService;
+        const { getFeedback } = window.GeminiService;
+
+        const urlParams = new URLSearchParams(window.location.search);
+        const interviewId = urlParams.get('id');
+
+        let questions = [];
+        let currentQuestionIndex = 0;
+        let interviewData = null;
+
+        // UI Elements
+        const mainContainer = document.getElementById('main-container');
+        const globalLoader = document.getElementById('global-loading');
+
+        const qCurrentEl = document.getElementById('q-current');
+        const qTotalEl = document.getElementById('q-total');
+        const roleEl = document.getElementById('interview-role');
+        const qTextEl = document.getElementById('question-text');
+
+        const answerForm = document.getElementById('answer-form');
+        const answerInput = document.getElementById('answer-input');
+        const submitBtn = document.getElementById('submit-btn');
+        const errorMsg = document.getElementById('error-msg');
+
+        const feedbackDisplay = document.getElementById('feedback-display');
+        const nextQBtn = document.getElementById('next-q-btn');
+        const answerCard = document.querySelector('#answer-form').closest('.card');
+
+
+        async function init() {
+            if (!interviewId) {
+                window.location.href = 'dashboard.html';
+                return;
+            }
+
+            const user = await getUser();
+            if (!user) {
+                window.location.href = 'index.html';
+                return;
+            }
+
+            // Load Data
+            const { data: interview, error: iError } = await getInterview(interviewId);
+            if (iError || !interview) {
+                alert('Interview not found');
+                window.location.href = 'dashboard.html';
+                return;
+            }
+            interviewData = interview;
+
+            const { data: qList, error: qError } = await getQuestions(interviewId);
+            if (qError || !qList || qList.length === 0) {
+                alert('No questions found for this interview.');
+                window.location.href = 'dashboard.html';
+                return;
+            }
+
+            questions = qList;
+            renderQuestion(0);
+
+            globalLoader.style.display = 'none';
+            mainContainer.style.display = 'block';
+            roleEl.textContent = `${interviewData.role} (${interviewData.experience_level})`;
+            qTotalEl.textContent = questions.length;
+        }
+
+        function renderQuestion(index) {
+            currentQuestionIndex = index;
+            const q = questions[index];
+
+            qCurrentEl.textContent = index + 1;
+            qTextEl.textContent = q.question_text;
+            answerInput.value = '';
+            submitBtn.disabled = true;
+
+            answerCard.style.display = 'block';
+            feedbackDisplay.style.display = 'none';
+            errorMsg.style.display = 'none';
+
+            answerInput.focus();
+        }
+
+        // Input Validation
+        answerInput.addEventListener('input', () => {
+            submitBtn.disabled = answerInput.value.trim().length === 0;
+        });
+
+        // Submit Handler
+        answerForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const answer = answerInput.value.trim();
+            if (!answer) return;
+
+            // UI Loading State
+            submitBtn.textContent = 'Submitting & Analyzing...';
+            submitBtn.disabled = true;
+            answerInput.disabled = true;
+
+            try {
+                const question = questions[currentQuestionIndex];
+
+                // 1. Get Feedback from Gemini
+                const feedbackData = await getFeedback(
+                    question.question_text,
+                    answer,
+                    interviewData.role,
+                    interviewData.experience_level
+                );
+
+                // 2. Save to DB
+                await saveAnswer(question.id, answer, feedbackData, feedbackData.score);
+
+                // 3. Show Feedback UI
+                showFeedback(feedbackData);
+
+            } catch (err) {
+                console.error(err);
+                errorMsg.textContent = "Failed to process answer. Please try again.";
+                errorMsg.style.display = 'block';
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Submit Answer';
+                answerInput.disabled = false;
+            }
+        });
+
+        function showFeedback(data) {
+            answerCard.style.display = 'none';
+            feedbackDisplay.style.display = 'block';
+
+            document.getElementById('fb-score').textContent = data.score;
+            document.getElementById('fb-strengths').textContent = Array.isArray(data.strengths) ? data.strengths.join(', ') : data.strengths;
+            document.getElementById('fb-weaknesses').textContent = Array.isArray(data.weaknesses) ? data.weaknesses.join(', ') : data.weaknesses;
+            document.getElementById('fb-improvement').textContent = Array.isArray(data.improvement) ? data.improvement.join(' ') : data.improvement;
+
+            window.scrollTo(0, 0);
+        }
+
+        // Next Question Handler
+        nextQBtn.addEventListener('click', async () => {
+            const nextIndex = currentQuestionIndex + 1;
+
+            if (nextIndex < questions.length) {
+                // Restore UI for next question
+                submitBtn.textContent = 'Submit Answer';
+                answerInput.disabled = false;
+                renderQuestion(nextIndex);
+            } else {
+                // Finish Interview
+                nextQBtn.textContent = 'Finishing...';
+                nextQBtn.disabled = true;
+
+                await updateInterviewStatus(interviewId, 'completed');
+                window.location.href = `results.html?id=${interviewId}`;
+            }
+        });
+
+        init();
+    </script>
+</body>
+
+</html>

@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Interview - Dashboard</title>
+    <link rel="stylesheet" href="style.css">
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="config.js"></script>
+    <script src="supabase.js"></script>
+    <script src="gemini.js"></script>
+</head>
+
+<body>
+
+    <nav style="background: white; border-bottom: 1px solid var(--border-color); padding: 1rem;">
+        <div class="container flex justify-between items-center" style="margin: 0 auto;">
+            <h3>Smart Interview AI</h3>
+            <div class="flex items-center gap-4">
+                <span id="user-email" class="text-sm text-muted"></span>
+                <button id="logout-btn" class="btn btn-outline" style="padding: 0.25rem 0.5rem; font-size: 0.8rem;">Log
+                    Out</button>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container" style="margin-top: 2rem;">
+
+        <div id="alert-box" class="alert"></div>
+
+        <!-- Start New Interview -->
+        <div class="card">
+            <h2>Start New Interview</h2>
+            <p class="text-muted mb-4">Choose a role and experience level to begin a realistic AI-powered interview
+                session.</p>
+
+            <form id="start-interview-form">
+                <div class="form-group">
+                    <label for="role">Job Role / Topic</label>
+                    <input type="text" id="role" class="form-control" required
+                        placeholder="e.g. Frontend Developer, Product Manager, Python Expert">
+                </div>
+
+                <div class="form-group">
+                    <label for="level">Experience Level</label>
+                    <select id="level" class="form-control" required>
+                        <option value="Junior">Junior</option>
+                        <option value="Mid-Level">Mid-Level</option>
+                        <option value="Senior">Senior</option>
+                        <option value="Lead/Principal">Lead/Principal</option>
+                    </select>
+                </div>
+
+                <button type="submit" class="btn">Start Interview</button>
+            </form>
+        </div>
+
+        <!-- Past Interviews -->
+        <h2 class="mb-4">Past Interviews</h2>
+        <div id="loading" class="text-center text-muted" style="display: none;">Loading interviews...</div>
+        <div id="interviews-list">
+            <!-- Populated via JS -->
+            <div class="card text-center text-muted">
+                No interviews found. Start one above!
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        const { getUser, signOut, createInterview, saveQuestions, fetchInterviews } = window.SupabaseService;
+        const { generateQuestions } = window.GeminiService;
+
+        let currentUser = null;
+        const alertBox = document.getElementById('alert-box');
+
+        function showAlert(msg, type = 'error') {
+            alertBox.textContent = msg;
+            alertBox.className = `alert alert-${type}`;
+            alertBox.style.display = 'block';
+        }
+
+        // Auth Check
+        async function init() {
+            currentUser = await getUser();
+            if (!currentUser) {
+                window.location.href = 'index.html';
+                return;
+            }
+            document.getElementById('user-email').textContent = currentUser.email;
+            loadInterviews();
+        }
+
+        init();
+
+        // Logout
+        document.getElementById('logout-btn').addEventListener('click', async () => {
+            await signOut();
+            window.location.href = 'index.html';
+        });
+
+        // Load Past Interviews
+        async function loadInterviews() {
+            const listContainer = document.getElementById('interviews-list');
+            const loading = document.getElementById('loading');
+
+            loading.style.display = 'block';
+            listContainer.style.display = 'none';
+
+            const { data, error } = await fetchInterviews(currentUser.id);
+
+            loading.style.display = 'none';
+            listContainer.style.display = 'block';
+
+            if (error) {
+                console.error(error);
+                listContainer.innerHTML = '<div class="alert alert-error">Failed to load interviews</div>';
+                return;
+            }
+
+            if (!data || data.length === 0) {
+                listContainer.innerHTML = '<div class="card text-center text-muted">No interviews yet. Start one above!</div>';
+                return;
+            }
+
+            listContainer.innerHTML = data.map(interview => `
+                <div class="card flex justify-between items-center" style="padding: 1.5rem;">
+                    <div>
+                        <h3 style="font-size: 1.1rem; margin-bottom: 0.25rem;">${interview.role}</h3>
+                        <div class="text-sm text-muted">
+                            ${interview.experience_level} • ${new Date(interview.created_at).toLocaleDateString()}
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-4">
+                        <span style="font-size: 0.85rem; padding: 0.25rem 0.6rem; background: ${interview.status === 'completed' ? '#ecfdf5' : '#eff6ff'}; color: ${interview.status === 'completed' ? '#047857' : '#1d4ed8'}; border-radius: 99px;">
+                            ${interview.status === 'completed' ? 'Completed' : 'Active'}
+                        </span>
+                        ${interview.status === 'completed'
+                    ? `<a href="results.html?id=${interview.id}" class="btn btn-outline" style="font-size: 0.8rem;">View Results</a>`
+                    : `<a href="interview.html?id=${interview.id}" class="btn" style="font-size: 0.8rem;">Continue</a>`
+                }
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        // Start Interview
+        const form = document.getElementById('start-interview-form');
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const role = document.getElementById('role').value;
+            const level = document.getElementById('level').value;
+            const btn = form.querySelector('button');
+
+            btn.textContent = 'Generating Questions (this may take a moment)...';
+            btn.disabled = true;
+            alertBox.style.display = 'none';
+
+            try {
+                // 1. Create Interview Row
+                const { data: interview, error: dbError } = await createInterview(currentUser.id, role, level);
+                if (dbError) throw dbError;
+
+                // 2. Generate Questions via Gemini
+                const questions = await generateQuestions(role, level);
+                if (!questions || questions.length === 0) {
+                    throw new Error("Failed to generate questions. Please try again.");
+                }
+
+                // 3. Save Questions
+                const { error: matchError } = await saveQuestions(interview.id, questions);
+                if (matchError) throw matchError;
+
+                // 4. Redirect
+                window.location.href = `interview.html?id=${interview.id}`;
+
+            } catch (err) {
+                console.error(err);
+                showAlert(err.message || 'Something went wrong starting the interview.');
+                btn.textContent = 'Start Interview';
+                btn.disabled = false;
+            }
+        });
+
+    </script>
+</body>
+
+</html>
